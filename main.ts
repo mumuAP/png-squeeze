@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { decode, ihdr, pngOf } from './png.mjs';
-import { formsOf, filtered, chunkBytes, bandSelect } from './forms.mjs';
+import { formsOf, filtered, chunkBytes, bandSelect, refineRows } from './forms.mjs';
 import { deflateOptimal } from './deflate.mjs';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
@@ -38,6 +38,8 @@ function compress(rgba, width, height) {
       const sub = used.map((k) => fulls[k]);
       r9 = bandSelect(sub, height, rs, bestB.B, FINAL_LEVEL);
     }
+    // RGBA: rows another filter shrinks a lot (soft shadow edges) are tried with it, by zlib with look-ahead.
+    if (f.colourType === 6) refineRows(f.samples, width, height, f.bpp, r9.raw, { ratio: 0.15 });
     add(r9.raw, 'band' + FINAL_LEVEL + '-' + bestB.B, r9.total);
   }
   cands.sort((a, b) => a.est - b.est);

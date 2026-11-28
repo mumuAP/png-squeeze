@@ -213,3 +213,46 @@ export function bandSelect(fulls, height, rs, B, level = 9) {
   }
   return { raw, pick, total };
 }
+
+/**
+ * Row refinement of chosen filtered data raw (in place): a row whose bytes another filter makes much smaller in
+ * absolute sum is tried with that filter, judged by zlib over it and the next rows after 32 KiB of context.
+ */
+export function refineRows(samples, width, height, bpp, raw, opt = {}) {
+  const stride = width * bpp, rs = stride + 1;
+  const ratio = opt.ratio ?? 0.5, L = opt.look ?? 2, level = opt.level ?? 9;
+  const row = new Uint8Array(rs);
+  const alt = Array.from({ length: 5 }, () => new Uint8Array(rs));
+  const save = new Uint8Array(rs);
+  let tried = 0, changed = 0;
+  const abs = (r) => { let s = 0; for (let x = 1; x < rs; x++) { const v = r[x]; s += v < 128 ? v : 256 - v; } return s; };
+  for (let y = 0; y < height; y++) {
+    const cur = samples.subarray(y * stride, (y + 1) * stride);
+    const prev = y === 0 ? null : samples.subarray((y - 1) * stride, y * stride);
+    const at = y * rs;
+    const ct = raw[at];
+    const base = abs(raw.subarray(at, at + rs));
+    const cands = [];
+    for (let t = 0; t < 5; t++) {
+      if (t === ct) continue;
+      alt[t][0] = t;
+      filterRow(t, cur, prev, bpp, alt[t].subarray(1));
+      if (abs(alt[t]) < ratio * base) cands.push(t);
+    }
+    if (cands.length === 0) continue;
+    tried++;
+    const end = Math.min(height, y + L) * rs;
+    const dict = raw.subarray(Math.max(0, at - 32768), at);
+    const z = (seg) => deflateSync(seg, dict.length ? { level, memLevel: 9, dictionary: dict } : { level, memLevel: 9 }).length;
+    let best = z(raw.subarray(at, end)), bt = -1;
+    save.set(raw.subarray(at, at + rs));
+    for (const t of cands) {
+      raw.set(alt[t], at);
+      const c = z(raw.subarray(at, end));
+      if (c < best) { best = c; bt = t; row.set(alt[t]); }
+    }
+    raw.set(bt >= 0 ? row : save, at);
+    if (bt >= 0) changed++;
+  }
+  return { tried, changed };
+}
