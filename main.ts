@@ -45,7 +45,7 @@ function compress(rgba, width, height) {
   const top = cands.slice(0, 1);
   let best = null;
   for (const cd of top) {
-    const z = deflateOptimal(cd.raw, { longCut: 258, iters: 8, depth: 512, minIt: 2, stall: 2 });
+    const z = deflateOptimal(cd.raw, { longCut: 258, iters: 20, depth: 512, minIt: 2, stall: 2, exact: true, huffLast: 1, refine: 16, hdrScale: 0.7 });
     const zz = z;
     const size = zz.length + chunkBytes(cd.f);
     if (LOG) console.error(`  ${cd.f.name}/${cd.c} est=${cd.est} opt=${size}`);

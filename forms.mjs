@@ -114,6 +114,14 @@ export function filtered(samples, width, height, bpp, choice, opt = {}) {
   const types = new Uint8Array(height);
   const ctx = opt.context ?? BRUTE_CTX;
   const lvl = opt.bruteLevel ?? 4;
+  const decay = opt.decay ?? 0.98;
+  const ghist = new Float64Array(256);
+  const hlog = new Float64Array(256);
+  {
+    let tot = 0;
+    for (let v = 0; v < 256; v++) { const sv = v < 128 ? v : 256 - v; ghist[v] = 1000 * Math.pow(2, -sv / 3); tot += ghist[v]; }
+    for (let v = 0; v < 256; v++) hlog[v] = Math.log2(tot / (ghist[v] + 0.5));
+  }
   for (let y = 0; y < height; y++) {
     const cur = samples.subarray(y * stride, (y + 1) * stride);
     const prev = y === 0 ? null : samples.subarray((y - 1) * stride, y * stride);
@@ -137,6 +145,9 @@ export function filtered(samples, width, height, bpp, choice, opt = {}) {
         for (let x = 0; x < stride; x++) hist[row[x]]++;
         cost = 0;
         for (let v = 0; v < 256; v++) if (hist[v]) cost -= hist[v] * (LOG2[hist[v]] - LOG2[stride]);
+      } else if (choice === 'hcost') {
+        cost = 0;
+        for (let x = 0; x < stride; x++) cost += hlog[row[x]];
       } else if (choice === 'pairs') {
         stamp++; cost = 0;
         for (let x = 1; x < stride; x++) { const p = (row[x - 1] << 8) | row[x]; if (seen[p] !== stamp) { seen[p] = stamp; cost++; } }
@@ -147,6 +158,13 @@ export function filtered(samples, width, height, bpp, choice, opt = {}) {
     }
     raw.set(trial[type], at);
     types[y] = type;
+    if (choice === 'hcost') {
+      const r = trial[type];
+      for (let x = 1; x <= stride; x++) ghist[r[x]] += 1;
+      let tot = 0;
+      for (let v = 0; v < 256; v++) { ghist[v] *= decay; tot += ghist[v]; }
+      for (let v = 0; v < 256; v++) hlog[v] = Math.log2(tot / (ghist[v] + 0.5));
+    }
   }
   return { raw, types };
 }

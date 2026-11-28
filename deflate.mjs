@@ -86,6 +86,7 @@ export function findMatches(buf, opts = {}) {
           while (len < maxLen && buf[cur + len] === buf[i + len]) len++;
         }
         {
+          if (len === bestLen && len >= 3 && i - cur < bestDist && cnt > off[i]) { bestDist = i - cur; mdist[cnt - 1] = bestDist; }
           if (len > bestLen) {
             bestLen = len; bestDist = i - cur;
             if (cnt > off[i] && DIST_SYM[mdist[cnt - 1]] === DIST_SYM[bestDist]) { mlen[cnt - 1] = len; mdist[cnt - 1] = bestDist; }
@@ -235,6 +236,78 @@ function freqsOf(lens, dists, a, b, lf, df) {
   lf[256] = 1;
 }
 
+const FH_W = new Float64Array(1024), FH_P = new Int32Array(1024), FH_S = new Int32Array(300), FH_D = new Int32Array(1024);
+/** Huffman code lengths by the two-queue method; package-merge when a length passes maxBits. */
+const FH_K = new Float64Array(300);
+export function fastLengths(freqs, n, maxBits, out, approx = false) {
+  out.fill(0);
+  let m = 0;
+  for (let s = 0; s < n; s++) if (freqs[s] > 0) FH_K[m++] = freqs[s] * 512 + s;
+  if (m === 0) return out;
+  if (m === 1) { out[FH_K[0] % 512] = 1; return out; }
+  const keys = FH_K.subarray(0, m);
+  keys.sort();
+  for (let k = 0; k < m; k++) { const s = keys[k] % 512; FH_S[k] = s; FH_W[k] = freqs[s]; }
+  let li = 0, qi = m, qn = m;
+  while (qn < 2 * m - 1) {
+    let a, b;
+    if (li < m && (qi >= qn || FH_W[li] <= FH_W[qi])) a = li++; else a = qi++;
+    if (li < m && (qi >= qn || FH_W[li] <= FH_W[qi])) b = li++; else b = qi++;
+    FH_W[qn] = FH_W[a] + FH_W[b]; FH_P[a] = qn; FH_P[b] = qn; qn++;
+  }
+  FH_D[qn - 1] = 0;
+  for (let k = qn - 2; k >= 0; k--) FH_D[k] = FH_D[FH_P[k]] + 1;
+  let over = false;
+  for (let k = 0; k < m; k++) if (FH_D[k] > maxBits) { over = true; break; }
+  if (over) {
+    if (!approx) return codeLengths(freqs, n, maxBits, out);
+    // Clamp, then lengthen the deepest codes below the limit until the Kraft sum fits.
+    let kraft = 0;
+    const full = 2 ** maxBits;
+    for (let k = 0; k < m; k++) { if (FH_D[k] > maxBits) FH_D[k] = maxBits; kraft += 2 ** (maxBits - FH_D[k]); }
+    while (kraft > full) {
+      let j = 0;
+      while (FH_D[j] >= maxBits) j++;
+      let L = FH_D[j];
+      // the leaf of greatest depth below the limit (leaves ascend by weight, so depths do not rise)
+      kraft -= 2 ** (maxBits - L - 1);
+      FH_D[j] = L + 1;
+    }
+  }
+  for (let k = 0; k < m; k++) out[FH_S[k]] = FH_D[k];
+  return out;
+}
+
+const HB_ALL = new Uint8Array(316), HB_CF = new Int32Array(19), HB_CL = new Uint8Array(19);
+/** Header bits with every run code allowed (an estimate: the writer tries all eight variants). */
+function headerBitsFast(ll, dl) {
+  let hlit = 286; while (hlit > 257 && ll[hlit - 1] === 0) hlit--;
+  let hdist = 30; while (hdist > 1 && dl[hdist - 1] === 0) hdist--;
+  const total = hlit + hdist;
+  HB_ALL.set(ll.subarray(0, hlit), 0); HB_ALL.set(dl.subarray(0, hdist), hlit);
+  HB_CF.fill(0);
+  let extra = 0, i = 0;
+  while (i < total) {
+    const v = HB_ALL[i];
+    let run = 1;
+    while (i + run < total && HB_ALL[i + run] === v) run++;
+    i += run;
+    if (v === 0) {
+      while (run >= 11) { const k = Math.min(run, 138); HB_CF[18]++; extra += 7; run -= k; }
+      if (run >= 3) { HB_CF[17]++; extra += 3; run = 0; }
+    } else if (run >= 4) {
+      HB_CF[v]++; run--;
+      while (run >= 3) { const k = Math.min(run, 6); HB_CF[16]++; extra += 2; run -= k; }
+    }
+    HB_CF[v] += run;
+  }
+  fastLengths(HB_CF, 19, 7, HB_CL);
+  let hclen = 19; while (hclen > 4 && HB_CL[CL_ORDER[hclen - 1]] === 0) hclen--;
+  let bits = 14 + 3 * hclen + extra;
+  for (let s = 0; s < 19; s++) bits += HB_CF[s] * HB_CL[s];
+  return bits;
+}
+
 /** Length-limited Huffman code lengths by package-merge. */
 export function codeLengths(freqs, n, maxBits, out = new Uint8Array(n)) {
   out.fill(0);
@@ -326,18 +399,18 @@ function rleLengths(all, total, use16, use17, use18) {
 }
 
 /** The best header for lit/len lengths ll and distance lengths dl: {bits, write(w)}. */
-function headerOf(ll, dl) {
+function headerOf(ll, dl, fast = false) {
   let hlit = 286; while (hlit > 257 && ll[hlit - 1] === 0) hlit--;
   let hdist = 30; while (hdist > 1 && dl[hdist - 1] === 0) hdist--;
   const all = new Uint8Array(hlit + hdist);
   all.set(ll.subarray(0, hlit), 0);
   all.set(dl.subarray(0, hdist), hlit);
   let best = null;
-  for (let opt = 0; opt < 8; opt++) {
+  for (let opt = fast ? 7 : 0; opt < 8; opt++) {
     const rle = rleLengths(all, hlit + hdist, opt & 1, opt & 2, opt & 4);
     const cf = new Int32Array(19);
     for (let k = 0; k < rle.length; k += 2) cf[rle[k]]++;
-    const clen = codeLengths(cf, 19, 7);
+    const clen = fastLengths(cf, 19, 7, new Uint8Array(19));
     let hclen = 19; while (hclen > 4 && clen[CL_ORDER[hclen - 1]] === 0) hclen--;
     let bits = 14 + 3 * hclen;
     for (let k = 0; k < rle.length; k += 2) {
@@ -352,8 +425,8 @@ function headerOf(ll, dl) {
 /** Bits of a dynamic block for a stream segment (header + data), with its lengths. */
 function blockCost(lens, dists, a, b, lf, df, ll, dl) {
   freqsOf(lens, dists, a, b, lf, df);
-  codeLengths(lf, 286, 15, ll);
-  codeLengths(df, 30, 15, dl);
+  fastLengths(lf, 286, 15, ll);
+  fastLengths(df, 30, 15, dl);
   let hasD = false; for (let s = 0; s < 30; s++) if (dl[s]) { hasD = true; break; }
   if (!hasD) dl[0] = 1;
   let bits = 3;
@@ -465,8 +538,9 @@ function splitStream(lens, dists, count, maxBlocks, scratch) {
  * Optimal segmentation of the stream [0, count) at granule boundaries (every `gran` input bytes) by dynamic
  * programming over an entropy estimate of each segment's dynamic-block cost. Returns blocks [{a, b}] in stream indices.
  */
-function splitDP(lens, dists, count, gran, maxSegG) {
-  // boundaries: stream indices where input position crosses multiples of gran
+function splitDP(lens, dists, count, granC, maxSegG, exact = false, R = 1, splitTries = 0, hdrScale = 1) {
+  // boundaries: stream indices where input position crosses multiples of gran (fine granules, R to a coarse one)
+  const gran = Math.max(1, Math.floor(granC / R));
   const bIdx = [0];
   let pos = 0, next = gran;
   for (let k = 0; k < count; k++) {
@@ -501,18 +575,78 @@ function splitDP(lens, dists, count, gran, maxSegG) {
     const bits = LG(tl) - sl + (td > 0 ? LG(td) - sd : 0) + (prefX[b] - prefX[a]);
     return bits + 3 + 60 + used * 4.2;
   };
-  const best = new Float64Array(m + 1).fill(Infinity);
-  const from = new Int32Array(m + 1);
+  const xlf = new Float64Array(286), xdf = new Float64Array(30), xll = new Uint8Array(286), xdl = new Uint8Array(30);
+  const segExact = (a, b) => {
+    const A = a * NS, B = b * NS;
+    for (let s = 0; s < 286; s++) xlf[s] = pref[B + s] - pref[A + s];
+    for (let s = 0; s < 30; s++) xdf[s] = pref[B + 286 + s] - pref[A + 286 + s];
+    xlf[256] = 1;
+    fastLengths(xlf, 286, 15, xll, true);
+    fastLengths(xdf, 30, 15, xdl, true);
+    let hasD = false; for (let s = 0; s < 30; s++) if (xdl[s]) { hasD = true; break; }
+    if (!hasD) xdl[0] = 1;
+    let bits = 3 + (prefX[b] - prefX[a]);
+    for (let s = 0; s < 286; s++) bits += xlf[s] * xll[s];
+    for (let s = 0; s < 30; s++) bits += xdf[s] * xdl[s];
+    return bits + hdrScale * headerBitsFast(xll, xdl);
+  };
+  const cost = exact ? segExact : segCost;
+  // DP over the coarse boundaries (every R-th fine one, and the end).
+  const co = [];
+  for (let g = 0; g < m; g += R) co.push(g);
+  co.push(m);
+  const mc = co.length - 1;
+  const best = new Float64Array(mc + 1).fill(Infinity);
+  const from = new Int32Array(mc + 1);
   best[0] = 0;
-  for (let b = 1; b <= m; b++) {
+  for (let b = 1; b <= mc; b++) {
     for (let a = Math.max(0, b - maxSegG); a < b; a++) {
-      const c = best[a] + segCost(a, b);
+      const c = best[a] + cost(co[a], co[b]);
       if (c < best[b]) { best[b] = c; from[b] = a; }
     }
   }
-  const cuts = [];
-  for (let b = m; b > 0; b = from[b]) cuts.push(b);
+  let cuts = [];
+  for (let b = mc; b > 0; b = from[b]) cuts.push(co[b]);
   cuts.reverse();
+  if (R > 1) {
+    // Move each cut to its best fine boundary nearby, or drop it.
+    for (let pass = 0; pass < 2; pass++) {
+      let moved = false;
+      for (let j = 0; j < cuts.length - 1; j++) {
+        const p = j === 0 ? 0 : cuts[j - 1], c0 = cuts[j], q = cuts[j + 1];
+        let bc = cost(p, c0) + cost(c0, q), bt = c0;
+        const lo = Math.max(p + 1, c0 - R), hi = Math.min(q - 1, c0 + R);
+        for (let t = lo; t <= hi; t++) {
+          if (t === c0) continue;
+          const c = cost(p, t) + cost(t, q);
+          if (c < bc) { bc = c; bt = t; }
+        }
+        const whole = cost(p, q);
+        if (whole <= bc) { cuts.splice(j, 1); j--; moved = true; continue; }
+        if (bt !== c0) { cuts[j] = bt; moved = true; }
+      }
+      if (!moved) break;
+    }
+    // Greedy: cut a block in two where that saves the most.
+    for (let pass = 0; pass < splitTries; pass++) {
+      let added = false;
+      const out = [];
+      let p = 0;
+      for (const q of cuts) {
+        const whole = cost(p, q);
+        let bc = whole, bt = -1;
+        for (let t = p + 1; t < q; t++) {
+          const c = cost(p, t) + cost(t, q);
+          if (c < bc) { bc = c; bt = t; }
+        }
+        if (bt >= 0 && bc < whole - 8) { out.push(bt); added = true; }
+        out.push(q);
+        p = q;
+      }
+      cuts = out;
+      if (!added) break;
+    }
+  }
   const blocks = [];
   let prev = 0;
   for (const b of cuts) { blocks.push({ a: bIdx[prev], b: bIdx[b] }); prev = b; }
@@ -564,7 +698,7 @@ export function deflateOptimal(buf, opts = {}) {
   }
   if (keepL !== null) { work.lens.set(keepL); work.dists.set(keepD); }
   const blocks = (opts.split ?? 'dp') === 'dp'
-    ? splitDP(work.lens, work.dists, count, opts.gran ?? Math.max(4096, Math.ceil(n / 160)), opts.maxSegG ?? 200)
+    ? splitDP(work.lens, work.dists, count, opts.gran ?? Math.max(4096, Math.ceil(n / 160)), opts.maxSegG ?? 200, opts.exact ?? false, opts.refine ?? 1, opts.splitTries ?? 0, opts.hdrScale ?? 1)
     : splitStream(work.lens, work.dists, count, maxBlocks, scratch);
   if (opts.trace) console.log('  blocks', blocks.length);
   // Byte ranges of the blocks.
@@ -585,6 +719,8 @@ export function deflateOptimal(buf, opts = {}) {
   const keep = (cnt, bits, st) => {
     if (bits < st.bits) { st.bits = bits; st.L = work.lens.slice(0, cnt); st.D = work.dists.slice(0, cnt); st.N = cnt; }
   };
+  const blend = opts.blend ?? 0;
+  const pl = new Float64Array(286), pd = new Float64Array(30);
   for (const [a, b] of ranges) {
     const st = { bits: Infinity, L: null, D: null, N: 0 };
     // Two seeds, one pass each: the global model, and a literal-leaning model from the block's byte histogram.
@@ -606,15 +742,58 @@ export function deflateOptimal(buf, opts = {}) {
       bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
       if (opts.trace) console.log('  blk', a, it, (bits / 8) | 0);
       keep(cnt, bits, st);
+      if (blend > 0 && it > 0) {
+        for (let s = 0; s < 286; s++) { const v = scratch.lf[s]; scratch.lf[s] = v + blend * (pl[s] - v); pl[s] = v; }
+        for (let s = 0; s < 30; s++) { const v = scratch.df[s]; scratch.df[s] = v + blend * (pd[s] - v); pd[s] = v; }
+      } else if (blend > 0) { pl.set(scratch.lf); pd.set(scratch.df); }
       c = costsFromFreqs(scratch.lf, scratch.df);
       if (bits >= last * (1 - 0.0005)) { if (++stall >= stallMax && it >= minIt) break; } else stall = 0;
       last = bits;
+    }
+    for (let h = 0; h < (opts.huffLast ?? 0); h++) {
+      // A pass priced by the best stream's own code lengths (unused symbols at 15 bits).
+      blockCost(st.L, st.D, 0, st.N, scratch.lf, scratch.df, scratch.ll, scratch.dl);
+      const lc = new Float64Array(286), dc = new Float64Array(30);
+      for (let s = 0; s < 286; s++) lc[s] = scratch.ll[s] || 15;
+      for (let s = 0; s < 30; s++) dc[s] = scratch.dl[s] || 15;
+      const cnt = parse(buf, M, a, b, { lc, dc }, work);
+      const bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
+      keep(cnt, bits, st);
     }
     outLens.set(st.L, outCount); outDists.set(st.D, outCount);
     marks.push([outCount, outCount + st.N]);
     outCount += st.N;
   }
-
+  for (let round = 1; round < (opts.rounds ?? 1); round++) {
+    const L0 = outLens.slice(0, outCount), D0 = outDists.slice(0, outCount);
+    const blks = splitDP(L0, D0, outCount, opts.gran2 ?? opts.gran ?? Math.max(4096, Math.ceil(n / 160)), opts.maxSegG2 ?? opts.maxSegG ?? 200, opts.exact ?? false, opts.refine ?? 1, opts.splitTries ?? 0, opts.hdrScale ?? 1);
+    let pos = 0, k = 0, nc = 0;
+    marks.length = 0;
+    for (const blk of blks) {
+      const a = pos;
+      for (; k < blk.b; k++) pos += L0[k] === 0 ? 1 : L0[k];
+      const b = pos;
+      const st = { bits: Infinity, L: null, D: null, N: 0 };
+      // seed: the previous round's own symbols over this range
+      freqsOf(L0, D0, blk.a, blk.b, scratch.lf, scratch.df);
+      st.bits = blockCost(L0, D0, blk.a, blk.b, scratch.lf, scratch.df, scratch.ll, scratch.dl);
+      st.L = L0.slice(blk.a, blk.b); st.D = D0.slice(blk.a, blk.b); st.N = blk.b - blk.a;
+      let c = costsFromFreqs(scratch.lf, scratch.df), last = st.bits, stall = 0;
+      for (let it = 0; it < (opts.iters2 ?? 4); it++) {
+        const cnt = parse(buf, M, a, b, c, work);
+        const bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
+        keep(cnt, bits, st);
+        c = costsFromFreqs(scratch.lf, scratch.df);
+        if (bits >= last * (1 - 0.0005)) { if (++stall >= 2) break; } else stall = 0;
+        last = bits;
+      }
+      outLens.set(st.L, nc); outDists.set(st.D, nc);
+      marks.push([nc, nc + st.N]);
+      nc += st.N;
+    }
+    outCount = nc;
+  }
+  if (opts.expose) opts.expose.stream = { lens: outLens, dists: outDists, count: outCount, marks };
   const w = new BitWriter(Math.max(1024, n >> 2));
   w.bits(0x78, 8); w.bits(0xda, 8);
   marks.forEach(([a, b], k) => writeBlock(w, outLens, outDists, a, b, k === marks.length - 1));
