@@ -52,7 +52,7 @@ export function findMatches(buf, opts = {}) {
     mlen[cnt] = l; mdist[cnt] = d; cnt++;
   };
   let i = 0;
-  let prevLen = 0, prevDist = 0;
+  let prevLen = 0, prevDist = 0, refPrev = 0, refAt = -2, refFail = -2;
   const runSkip = opts.runSkip ?? 0;
   const runMask = opts.runMask ?? 31;
   const jump = opts.jump ?? 1;
@@ -92,13 +92,16 @@ export function findMatches(buf, opts = {}) {
             if (cnt > off[i] && DIST_SYM[mdist[cnt - 1]] === DIST_SYM[bestDist]) { mlen[cnt - 1] = len; mdist[cnt - 1] = bestDist; }
             else push(len, bestDist);
             if (len >= niceLen) {
-              if (len === MAXLEN && bestDist > 1) {
-                for (let d = 1; d < bestDist && d <= 16; d++) {
+              if (len === MAXLEN && bestDist > 1 && !opts.noRefD) {
+                // the previous position's small distance usually still holds: then it is taken as it is
+                if (refPrev > 0 && refPrev < bestDist && refAt === i - 1 && i + MAXLEN - 1 < n && buf[i + MAXLEN - 1] === buf[i + MAXLEN - 1 - refPrev]) { bestDist = refPrev; mdist[cnt - 1] = refPrev; }
+                else if (refFail !== i - 1) for (let d = 1; d < bestDist && d <= 16; d++) {
                   if (i - d < 0) break;
                   let q = 0;
                   while (q < MAXLEN && buf[i + q] === buf[i + q - d]) q++;
                   if (q === MAXLEN) { bestDist = d; mdist[cnt - 1] = d; break; }
                 }
+                if (bestDist <= 16) { refPrev = bestDist; refAt = i; } else refFail = i;
               }
               child[pLt] = child[2 * (cur & WMASK)];
               child[pGt] = child[2 * (cur & WMASK) + 1];
@@ -698,7 +701,7 @@ export function deflateOptimal(buf, opts = {}) {
   }
   if (keepL !== null) { work.lens.set(keepL); work.dists.set(keepD); }
   const blocks = (opts.split ?? 'dp') === 'dp'
-    ? splitDP(work.lens, work.dists, count, opts.gran ?? Math.max(4096, Math.ceil(n / 160)), opts.maxSegG ?? 200, opts.exact ?? false, opts.refine ?? 1, opts.splitTries ?? 0, opts.hdrScale ?? 1)
+    ? splitDP(work.lens, work.dists, count, opts.gran ?? Math.max(4096, Math.ceil(n / (opts.granDiv ?? 160))), opts.maxSegG ?? 200, opts.exact ?? false, opts.refine ?? 1, opts.splitTries ?? 0, opts.hdrScale ?? 1)
     : splitStream(work.lens, work.dists, count, maxBlocks, scratch);
   if (opts.trace) console.log('  blocks', blocks.length);
   // Byte ranges of the blocks.
@@ -728,13 +731,15 @@ export function deflateOptimal(buf, opts = {}) {
     let bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
     keep(cnt, bits, st);
     let cG = costsFromFreqs(scratch.lf, scratch.df), bG = bits;
-    const lf = new Float64Array(286), df = new Float64Array(30);
-    for (let i = a; i < b; i++) lf[buf[i]]++;
-    for (let s = 257; s < 286; s++) lf[s] = (b - a) / 4096;
-    for (let s = 0; s < 30; s++) df[s] = 1;
-    cnt = parse(buf, M, a, b, costsFromFreqs(lf, df), work);
-    bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
-    keep(cnt, bits, st);
+    if (opts.litSeed ?? true) {
+      const lf = new Float64Array(286), df = new Float64Array(30);
+      for (let i = a; i < b; i++) lf[buf[i]]++;
+      for (let s = 257; s < 286; s++) lf[s] = (b - a) / 4096;
+      for (let s = 0; s < 30; s++) df[s] = 1;
+      cnt = parse(buf, M, a, b, costsFromFreqs(lf, df), work);
+      bits = blockCost(work.lens, work.dists, 0, cnt, scratch.lf, scratch.df, scratch.ll, scratch.dl);
+      keep(cnt, bits, st);
+    } else bits = Infinity;
     let c = bits < bG ? costsFromFreqs(scratch.lf, scratch.df) : cG;
     let last = Math.min(bits, bG), stall = 0;
     for (let it = 0; it < maxIt; it++) {

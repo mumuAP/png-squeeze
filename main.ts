@@ -10,9 +10,12 @@ import { deflateOptimal } from './deflate.mjs';
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const LOG = false;
+const SPEED = { depth: 256, iters: 5, stall: 1, minIt: 1, huffLast: 1, granDiv: 160, refine: 16 };
 const FINAL_LEVEL = 9;
+const DEFLATE_BASE = { longCut: 258, exact: true, hdrScale: 0.7, granDiv: 240, refine: 24, litSeed: false };
 
 function compress(rgba, width, height) {
+
   const { forms, grey } = formsOf(rgba);
   const cands = [];
   const use = forms.filter((f) => (grey ? f.colourType !== 3 : f.name !== 'pal-lum'));
@@ -26,7 +29,7 @@ function compress(rgba, width, height) {
       return cd;
     };
     let bestB = null;
-    for (const B of [12, 24, height]) {
+    for (const B of [24, height]) {
       const r = bandSelect(fulls, height, rs, B, 6);
       if (bestB === null || r.total < bestB.total) bestB = { B, total: r.total, raw: r.raw, pick: r.pick };
     }
@@ -47,7 +50,7 @@ function compress(rgba, width, height) {
   const top = cands.slice(0, 1);
   let best = null;
   for (const cd of top) {
-    const z = deflateOptimal(cd.raw, { longCut: 258, iters: 20, depth: 512, minIt: 2, stall: 2, exact: true, huffLast: 1, refine: 16, hdrScale: 0.7 });
+    const z = deflateOptimal(cd.raw, { ...DEFLATE_BASE, ...SPEED, inits: cd.raw.length > 1500000 ? [1] : [0, 1] });
     const zz = z;
     const size = zz.length + chunkBytes(cd.f);
     if (LOG) console.error(`  ${cd.f.name}/${cd.c} est=${cd.est} opt=${size}`);
