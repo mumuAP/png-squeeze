@@ -10,7 +10,7 @@ import { deflateOptimal } from './deflate.mjs';
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const LOG = false;
-const SPEED = { depth: 256, iters: 5, stall: 1, minIt: 1, huffLast: 1, granDiv: 160, refine: 16 };
+const SPEED = { depth: 128, iters: 3, stall: 1, minIt: 1, huffLast: 0, granDiv: 160, refine: 8, globalIters: 1 };
 const FINAL_LEVEL = 9;
 const DEFLATE_BASE = { longCut: 258, exact: true, hdrScale: 0.7, granDiv: 240, refine: 24, litSeed: false };
 
@@ -20,7 +20,7 @@ function compress(rgba, width, height) {
   const cands = [];
   const use = forms.filter((f) => (grey ? f.colourType !== 3 : f.name !== 'pal-lum'));
   for (const f of use) {
-    const choices = f.colourType === 3 ? [0, 1, 2, 4, 'brute', 'minsum'] : [0, 1, 2, 3, 4, 'minsum', 'entropy', 'brute'];
+    const choices = f.colourType === 3 ? [0, 1, 2, 4, 'minsum'] : [0, 1, 2, 3, 4, 'minsum', 'entropy'];
     const fulls = choices.map((c) => filtered(f.samples, width, height, f.bpp, c).raw);
     const rs = width * f.bpp + 1;
     const add = (raw, c, est) => {
@@ -42,7 +42,7 @@ function compress(rgba, width, height) {
       r9 = bandSelect(sub, height, rs, bestB.B, FINAL_LEVEL);
     }
     // RGBA: rows another filter shrinks a lot (soft shadow edges) are tried with it, by zlib with look-ahead.
-    if (f.colourType === 6) refineRows(f.samples, width, height, f.bpp, r9.raw, { ratio: 0.15 });
+    if (false) refineRows(f.samples, width, height, f.bpp, r9.raw, { ratio: 0.15 });
     add(r9.raw, 'band' + FINAL_LEVEL + '-' + bestB.B, r9.total);
   }
   cands.sort((a, b) => a.est - b.est);
