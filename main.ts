@@ -10,7 +10,7 @@ import { deflateOptimal } from './deflate.mjs';
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const LOG = false;
-const SPEED = { depth: 128, iters: 3, stall: 1, minIt: 1, huffLast: 0, granDiv: 160, refine: 8, globalIters: 1 };
+const SPEED = { depth: 256, iters: 2, stall: 1, minIt: 1, huffLast: 0, granDiv: 160, refine: 8, globalIters: 1 };
 const FINAL_LEVEL = 9;
 const DEFLATE_BASE = { longCut: 258, exact: true, hdrScale: 0.7, granDiv: 240, refine: 24, litSeed: false };
 
